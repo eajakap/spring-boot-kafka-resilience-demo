@@ -47,7 +47,8 @@ class OrderProducerTest {
         template = mock(KafkaTemplate.class);
         scheduler = config.producerRetryScheduler();
         Retry retry = config.producerRetry(3, Duration.ofMillis(1));
-        circuitBreaker = config.producerCircuitBreaker(2, 2, 50, Duration.ofSeconds(30));
+        circuitBreaker = config.producerCircuitBreaker(2, 2, 50, Duration.ofSeconds(30),
+                Duration.ofSeconds(5), 50, 3);
         producer = new OrderProducer(template, "orders", retry, circuitBreaker, scheduler);
     }
 
@@ -114,7 +115,8 @@ class OrderProducerTest {
 
     @Test
     void reportsFailureAfterConfiguredAttempts() {
-        circuitBreaker = config.producerCircuitBreaker(10, 5, 50, Duration.ofSeconds(30));
+        circuitBreaker = config.producerCircuitBreaker(10, 5, 50, Duration.ofSeconds(30),
+                Duration.ofSeconds(5), 50, 3);
         producer = new OrderProducer(template, "orders",
                 config.producerRetry(3, Duration.ofMillis(1)), circuitBreaker, scheduler);
         when(template.send("orders", event.orderId(), event))
