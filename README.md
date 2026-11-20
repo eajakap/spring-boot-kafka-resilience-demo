@@ -14,6 +14,7 @@ POST /api/orders ──> OrderProducer ──> [orders topic, 3 partitions] ─�
 - **Producer resilience** – Resilience4j retries transient Kafka failures up to 3 total attempts, 1 second apart. A circuit breaker counts each attempt and opens after at least 5 calls when 50% or more of the last 10 calls fail; after 30 seconds it allows test calls. Open circuits fail immediately. Configure these settings under `app.resilience.producer` in `application.yml`.
 - **Consumer** – `@KafkaListener` with `ErrorHandlingDeserializer` (poison-pill safe) and a `DefaultErrorHandler` that retries 3× then dead-letters to `orders.DLT`.
 - Orders with `quantity > 1000` throw in the consumer to demo the retry → DLT path.
+- **Pricing** – `GET /api/prices/{cusip}` calls a separate HTTP pricing service using Resilience4j retry, circuit breaker, and bulkhead, with an in-memory last-known-price fallback.
 
 The HTTP request waits for the final Kafka send result, including retries, so broker outages can make requests slow. Kafka also performs its own producer retries. An application-level retry after an ambiguous failure can publish a duplicate even with Kafka producer idempotence enabled; consumers should deduplicate by `orderId` when duplicates matter. Non-transient failures are not retried, and failed publishes are returned as errors rather than accepted.
 
@@ -24,13 +25,93 @@ src/main/java/com/example/kafkademo
 ├── KafkaDemoApplication.java
 ├── config/KafkaTopicConfig.java          # orders + orders.DLT topics
 ├── config/KafkaErrorHandlingConfig.java  # retry + dead-letter
+├── config/ProducerResilienceConfig.java  # Kafka producer retry + circuit breaker
+├── config/PricingClientConfig.java      # pricing HTTP timeouts
 ├── controller/OrderController.java       # REST: publish + view consumed
+├── controller/PriceController.java       # REST: look up a price
 ├── producer/OrderProducer.java
 ├── consumer/OrderConsumer.java
-└── model/OrderEvent.java                 # record, bean-validated
+├── pricing/                              # HTTP client, service and cache
+└── model/                                # OrderEvent and Price records
 src/test/java/.../KafkaDemoIntegrationTest.java   # Testcontainers Kafka
+src/test/java/.../OrderFlowTest.java              # Embedded Kafka
+src/test/java/.../producer/OrderProducerTest.java # producer resilience
+src/test/java/.../pricing/PricingServiceTest.java # pricing resilience
 Dockerfile · docker-compose.yml
 ```
+
+## Design and resilience
+
+The order and pricing paths are independent: publishing an order does not call
+the pricing service.
+
+```text
+POST /api/orders
+  -> OrderProducer -> Retry -> CircuitBreaker -> KafkaTemplate -> orders
+                                                               -> OrderConsumer
+                                                               -> orders.DLT on failure
+
+GET /api/prices/{cusip}
+  -> PricingService proxy -> Retry -> CircuitBreaker -> Bulkhead -> PricingClient
+                                                                    -> HTTP pricing service
+                            -> last-known-price fallback on final failure
+```
+
+### Kafka producer
+
+`ProducerResilienceConfig` creates Resilience4j beans explicitly from
+`app.resilience.producer` properties. `OrderProducer` decorates the Kafka
+send's completion stage, so both synchronous and asynchronous send failures
+are handled. Retry is outside the breaker: **each attempt** is measured by the
+breaker, and an open breaker stops further attempts. There is no producer
+bulkhead or fallback; failures propagate to the HTTP caller.
+
+| Property | Value | Effect |
+|----------|-------|--------|
+| `retry.max-attempts` | 3 | Initial attempt plus up to two retries |
+| `retry.wait-duration` | 1s | Fixed delay between retries |
+| `circuit-breaker.sliding-window-size` | 10 | Number of recent calls considered |
+| `circuit-breaker.minimum-number-of-calls` | 5 | Calls needed before evaluating rates |
+| `circuit-breaker.failure-rate-threshold` | 50 | Opens at 50% failures |
+| `circuit-breaker.slow-call-duration-threshold` | 5s | Calls longer than this are slow |
+| `circuit-breaker.slow-call-rate-threshold` | 50 | Opens at 50% slow calls |
+| `circuit-breaker.wait-duration-in-open-state` | 30s | Wait before a subsequent call can probe recovery |
+| `circuit-breaker.permitted-number-of-calls-in-half-open-state` | 3 | Maximum recovery probes |
+
+Only Kafka `RetriableException`s, including wrapped causes, are retried and
+counted as breaker failures; other exceptions are ignored by the breaker.
+The YAML also contains `retry.enable-exponential-backoff`, but the manually
+created producer retry does **not** read it: the current delay remains fixed.
+The slow-call duration includes Kafka's own internal producer retries.
+
+The consumer's three retries and DLT are Spring Kafka error handling, not
+Resilience4j. They occur after Kafka accepts the message; a successful POST
+does not mean the consumer has processed it successfully.
+
+### Pricing service
+
+`PricingService` is a Spring bean called through its proxy. Its annotations
+use the `pricing` instance configured under `resilience4j` in
+`application.yml` (Spring Boot integration and AOP provide the aspects).
+Retry wraps the circuit breaker, which wraps a semaphore bulkhead. Each retry
+attempt is therefore measured separately and acquires its own bulkhead permit.
+Calling the method directly without the Spring proxy bypasses these aspects.
+
+The pricing retry makes up to three attempts for I/O timeouts and HTTP 5xx,
+with exponential delays of 200 ms then 400 ms. The breaker evaluates a
+20-call window after at least 10 calls, opens at 50% failed or slow calls
+(a slow call exceeds 3 seconds), waits 30 seconds, and permits three half-open
+probes. HTTP 4xx responses are ignored by the breaker and are not retried.
+The bulkhead permits 20 concurrent calls and rejects excess calls immediately.
+Pricing uses a 1-second connection timeout and a 2-second read timeout.
+
+After retries or a rejected call, the fallback returns the last successfully
+fetched price for that CUSIP if available; otherwise it throws
+`PriceUnavailableException`. HTTP 4xx is rethrown rather than masked. The
+cache is process-local, has no expiry, and is lost on restart, so a fallback
+price can be stale. The application does not include the upstream pricing
+service; configure `app.pricing.base-url` or `PRICING_BASE_URL` to point to one
+implementing `GET /prices/{cusip}`.
 
 ## Run
 
@@ -97,11 +178,55 @@ docker compose logs -f app
 ```
 
 ## Test
-Requires a running Docker daemon — Testcontainers starts a real Kafka broker:
+Run the full suite with a running Docker daemon for the Testcontainers test:
 ```bash
 mvn test
 ```
-Covers: REST publish → Kafka → listener round-trip, and request validation (400).
+The following targeted tests do not require Docker:
+
+```bash
+# Direct producer retry and circuit-breaker tests (mocked KafkaTemplate)
+mvn -Dtest=OrderProducerTest test
+
+# Pricing retry, circuit-breaker and fallback tests (Spring proxy, mocked client)
+mvn -Dtest=PricingServiceTest test
+
+# Real producer send to an embedded broker
+mvn -Dtest=OrderFlowTest test
+```
+
+`OrderProducerTest` checks synchronous and asynchronous transient failures,
+retry exhaustion, non-transient failures, an open breaker and a manually
+transitioned half-open breaker. It uses a short retry delay and a smaller
+breaker window than production. `PricingServiceTest` exercises the real AOP
+aspects with a mocked pricing client: retries and cache population, exhausted
+retries and cached fallback, missing-cache failure, 4xx handling, and an
+explicitly opened breaker. It does not currently test bulkhead saturation,
+slow-call thresholds, or automatic half-open transitions.
+
+`KafkaDemoIntegrationTest` uses Testcontainers to test the REST-to-consumer
+round trip and request validation. `OrderFlowTest` uses Embedded Kafka to
+check a producer send. Neither integration test simulates broker outages or
+proves that the breaker opens.
+
+### Exercise resilience manually
+
+For the consumer retry/DLT path, submit the bulk order in **Try it** and
+inspect the application logs or `orders.DLT` in Kafka UI. This does not trigger
+the producer's Resilience4j retry.
+
+For pricing, start a separate pricing endpoint, fetch a price via
+`GET /api/prices/{cusip}` to populate the cache, then make the endpoint return
+5xx or become unreachable. The application logs a warning when serving the
+cached price; without a cached value the request fails. Multiple failed attempts
+can open the breaker after the configured minimum calls. A 4xx response should
+not return a cached price. Neither circuit-breaker state nor Resilience4j metrics
+are exposed as dedicated actuator endpoints by the current configuration.
+
+Stopping Kafka can exercise a real producer outage, but it is not a quick or
+deterministic circuit-breaker test: Kafka's own retries and timeouts run before
+an attempt completes, and not every failure is classified as retriable.
+Use `OrderProducerTest` for repeatable assertions.
 
 > Testcontainers is pinned to 1.21.4 because Docker Engine 29+ rejects the older
 > Docker API versions that earlier Testcontainers releases use. If you're on an older
