@@ -8,13 +8,16 @@ Java 17 · Spring Boot 3.0.13 · Spring for Apache Kafka 3.0 · Maven · Docker
 POST /api/orders ──> OrderProducer ──> [orders topic, 3 partitions] ──> OrderConsumer (@KafkaListener, concurrency 3)
                                                                             │ fails after 3 retries
                                                                             └──> [orders.DLT] ──> DLT listener
+
+GET /api/prices/{cusip} ──> PricingService ──> Retry ──> CircuitBreaker ──> Bulkhead ──> external pricing service
+                                  └──> last-known-price cache fallback on failure
 ```
 
 - **Producer** – `KafkaTemplate<String, OrderEvent>`, JSON values, keyed by `orderId` (per-order ordering), `acks=all` + idempotence.
 - **Producer resilience** – Resilience4j retries transient Kafka failures up to 3 total attempts, 1 second apart. A circuit breaker counts each attempt and opens after at least 5 calls when 50% or more of the last 10 calls fail; after 30 seconds it allows test calls. Open circuits fail immediately. Configure these settings under `app.resilience.producer` in `application.yml`.
 - **Consumer** – `@KafkaListener` with `ErrorHandlingDeserializer` (poison-pill safe) and a `DefaultErrorHandler` that retries 3× then dead-letters to `orders.DLT`.
 - Orders with `quantity > 1000` throw in the consumer to demo the retry → DLT path.
-- **Pricing** – `GET /api/prices/{cusip}` calls a separate HTTP pricing service using Resilience4j retry, circuit breaker, and bulkhead, with an in-memory last-known-price fallback.
+- **Pricing** – `GET /api/prices/{cusip}` retrieves a quote from a separate HTTP pricing service using Resilience4j retry, circuit breaker, and bulkhead. On failure it returns the last successfully cached price, or HTTP 503 when no price is cached; HTTP 4xx responses are not masked by the cache.
 
 The HTTP request waits for the final Kafka send result, including retries, so broker outages can make requests slow. Kafka also performs its own producer retries. An application-level retry after an ambiguous failure can publish a duplicate even with Kafka producer idempotence enabled; consumers should deduplicate by `orderId` when duplicates matter. Non-transient failures are not retried, and failed publishes are returned as errors rather than accepted.
 
@@ -223,59 +226,51 @@ Use `OrderProducerTest` for repeatable assertions.
 ### Test the pricing API with curl
 
 The app is an HTTP **client** of a separate pricing service; Compose does not
-start that service. The following local mock lets you switch its behavior and
-observe each upstream request. It requires Python 3.9+ and uses only its standard
-library. Run this in a dedicated **PowerShell** terminal:
+start that service. The repository includes a local mock and a PowerShell
+script that runs the scenarios below using `curl.exe`. They require Python
+3.9+, PowerShell, curl, Java, Maven, and Docker for Kafka.
 
-```powershell
-@'
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
-import threading
+1. From the project root, start the mock in a dedicated terminal:
 
-state = {"mode": "ok", "calls": 0}
-lock = threading.Lock()
+   ```powershell
+   python .\scripts\pricing-mock.py
+   ```
 
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        with lock:
-            if self.path.startswith("/__mode/"):
-                mode = self.path.removeprefix("/__mode/")
-                if mode not in ("ok", "flaky", "down", "notfound"):
-                    self.send_error(400)
-                    return
-                state.update(mode=mode, calls=0)
-                status, body = 200, {"mode": mode}
-            elif self.path.startswith("/prices/"):
-                state["calls"] += 1
-                mode, calls = state["mode"], state["calls"]
-                if mode == "down" or (mode == "flaky" and calls == 1):
-                    status, body = 503, {"error": "temporarily unavailable"}
-                elif mode == "notfound":
-                    status, body = 404, {"error": "unknown CUSIP"}
-                else:
-                    status, body = 200, {
-                        "cusip": self.path.removeprefix("/prices/"),
-                        "price": 101.25,
-                        "asOf": "2026-01-01T00:00:00Z",
-                    }
-            else:
-                status, body = 404, {"error": "unknown route"}
-        payload = json.dumps(body).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+2. In a second terminal, start Kafka and run the app **on the host**:
 
-ThreadingHTTPServer(("127.0.0.1", 8081), Handler).serve_forever()
-'@ | python -
-```
+   ```powershell
+   docker compose up -d kafka
+   mvn spring-boot:run
+   ```
 
-In another terminal, start Kafka and run the app **on the host** using
-Option B above. The default `app.pricing.base-url` is `http://localhost:8081`,
-so it reaches the mock. The mock logs each upstream request in its own terminal.
-Use `curl.exe` in PowerShell to avoid the `curl` alias on Windows.
+   The default pricing URL, `http://localhost:8081`, points to the mock.
+   Start with a freshly restarted app so previous breaker activity does not
+   influence the test.
+
+3. In a third terminal, run the automated curl scenarios:
+
+   ```powershell
+   .\scripts\test-pricing-api.ps1
+   ```
+
+   If PowerShell blocks local scripts, run
+   `powershell -ExecutionPolicy Bypass -File .\scripts\test-pricing-api.ps1`.
+   The script checks successful calls, retries, 4xx handling, cached and
+   uncached failures, an open breaker, and three recovery calls. It reports
+   `PASS` per scenario and fails on unexpected responses. It waits 31 seconds
+   for the default breaker open period and expects the default retry and breaker
+   settings. Re-running it requires restarting the app to reset breaker state.
+
+   For custom ports, use `python .\scripts\pricing-mock.py --port 8082`,
+   set `PRICING_BASE_URL=http://localhost:8082` before starting the app, and
+   run `.\scripts\test-pricing-api.ps1 -MockUrl http://localhost:8082`.
+   `-AppUrl` changes the app URL and `-OpenWaitSeconds` changes the recovery
+   wait if the breaker configuration was changed.
+
+To explore manually instead, use the commands below. The mock logs upstream
+requests in its terminal; `GET /__stats` returns the mode and request count.
+Setting a mode resets that count. Use `curl.exe` in PowerShell to avoid the
+`curl` alias on Windows.
 
 1. **Success and cache:** Fetch the same CUSIP through the application:
 
