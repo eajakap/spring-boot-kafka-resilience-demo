@@ -41,6 +41,42 @@ app:
         slow-call-duration-threshold: 5s
         slow-call-rate-threshold: 50
         permitted-number-of-calls-in-half-open-state: 3
+  pricing:
+    base-url: ${PRICING_BASE_URL:http://localhost:8081}
+    connect-timeout: 1s
+    read-timeout: 2s
+
+# Annotation-driven resilience for PricingService (instance name "pricing")
+resilience4j:
+  retry:
+    instances:
+      pricing:
+        max-attempts: 3
+        wait-duration: 200ms
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 2
+        retry-exceptions:
+          - org.springframework.web.client.ResourceAccessException      # timeouts / IO errors
+          - org.springframework.web.client.HttpServerErrorException     # 5xx
+        ignore-exceptions:
+          - io.github.resilience4j.circuitbreaker.CallNotPermittedException
+  circuitbreaker:
+    instances:
+      pricing:
+        sliding-window-size: 20
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        slow-call-duration-threshold: 3s
+        slow-call-rate-threshold: 50
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 3
+        ignore-exceptions:
+          - org.springframework.web.client.HttpClientErrorException      # 4xx doesn't mean pricing is unhealthy
+  bulkhead:
+    instances:
+      pricing:
+        max-concurrent-calls: 20
+        max-wait-duration: 0   # reject immediately instead of queueing
 
 management:
   endpoints:
