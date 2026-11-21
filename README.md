@@ -310,7 +310,9 @@ Setting a mode resets that count. Use `curl.exe` in PowerShell to avoid the
    ```
 
    The application returns HTTP 200; the mock logs two requests for
-   `/prices/RETRY0001` (503, then 200).
+   `/prices/RETRY0001` (503, then 200). The application logs a warning
+   beginning `Pricing retry attempt 1 after` with the failure that triggered
+   the retry.
 
 3. **4xx handling:** Before opening the breaker, configure the mock to return
    404 and request the already cached CUSIP:

@@ -1,16 +1,20 @@
 package com.example.kafkademo.pricing;
 
+import com.example.kafkademo.config.PricingRetryLoggingConfig;
 import com.example.kafkademo.model.Price;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.autoconfigure.kafka.KafkaAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.client.HttpClientErrorException;
@@ -30,11 +34,12 @@ import static org.mockito.Mockito.when;
 /** Exercises the real Resilience4j aspects (Retry -> CircuitBreaker -> Bulkhead) through the Spring proxy. */
 @SpringBootTest(classes = PricingServiceTest.TestApp.class,
         properties = "resilience4j.retry.instances.pricing.wait-duration=1ms")
+@ExtendWith(OutputCaptureExtension.class)
 class PricingServiceTest {
 
     @SpringBootConfiguration
     @EnableAutoConfiguration(exclude = KafkaAutoConfiguration.class)
-    @Import({PricingService.class, PriceCache.class})
+    @Import({PricingService.class, PriceCache.class, PricingRetryLoggingConfig.class})
     static class TestApp {
     }
 
@@ -63,7 +68,7 @@ class PricingServiceTest {
     }
 
     @Test
-    void retriesTransientFailureAndCachesResult() {
+    void retriesTransientFailureAndCachesResult(CapturedOutput output) {
         Price fresh = price("RETRY0001", "101.25");
         when(pricingClient.get("RETRY0001"))
                 .thenThrow(new ResourceAccessException("read timed out"))
@@ -72,16 +77,19 @@ class PricingServiceTest {
         assertThat(pricingService.getPrice("RETRY0001")).isEqualTo(fresh);
         verify(pricingClient, times(2)).get("RETRY0001");
         assertThat(priceCache.lastKnown("RETRY0001")).isEqualTo(fresh);
+        assertThat(output).contains("Pricing retry attempt 1 after",
+                "ResourceAccessException: read timed out");
     }
 
     @Test
-    void fallsBackToLastKnownPriceAfterRetriesExhausted() {
+    void fallsBackToLastKnownPriceAfterRetriesExhausted(CapturedOutput output) {
         Price earlier = price("STALE0001", "99.50");
         priceCache.put("STALE0001", earlier);
         when(pricingClient.get("STALE0001")).thenThrow(new HttpServerErrorException(HttpStatus.BAD_GATEWAY));
 
         assertThat(pricingService.getPrice("STALE0001")).isEqualTo(earlier);
         verify(pricingClient, times(3)).get("STALE0001");
+        assertThat(output).contains("Pricing retry attempt 1 after", "Pricing retry attempt 2 after");
     }
 
     @Test
@@ -94,7 +102,7 @@ class PricingServiceTest {
     }
 
     @Test
-    void clientErrorIsNotRetriedOrMaskedByCache() {
+    void clientErrorIsNotRetriedOrMaskedByCache(CapturedOutput output) {
         priceCache.put("BADCUSIP1", price("BADCUSIP1", "1.00"));
         when(pricingClient.get("BADCUSIP1")).thenThrow(new HttpClientErrorException(HttpStatus.NOT_FOUND));
 
@@ -102,6 +110,7 @@ class PricingServiceTest {
                 .isInstanceOf(HttpClientErrorException.class);
         verify(pricingClient).get("BADCUSIP1");
         assertThat(circuitBreaker.getMetrics().getNumberOfFailedCalls()).isZero();
+        assertThat(output).doesNotContain("Pricing retry attempt");
     }
 
     @Test

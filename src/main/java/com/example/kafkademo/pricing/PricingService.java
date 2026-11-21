@@ -27,6 +27,20 @@ public class PricingService {
         this.priceCache = priceCache;
     }
 
+    /**
+     * Returns the price for the given CUSIP, or the last known price if the pricing service is unavailable.
+     * These Resilience4j annotations protect calls to the external pricing service. They all use the pricing configuration in application.yml.
+     * • @Retry retries transient failures, such as timeouts or HTTP 5xx responses, up to three total attempts.
+     *          If the operation ultimately fails, it calls cachedPrice, which returns a cached price when available.
+     *          It does not mask HTTP 4xx errors.
+     * • @CircuitBreaker tracks failed and slow calls. When its threshold is reached, it opens and temporarily rejects
+     *      calls to the pricing service. After 30 seconds, it allows limited calls to check for recovery.
+     * • @Bulkhead limits concurrent pricing calls to 20. Additional calls are rejected immediately rather than queued.
+     * The effective nesting is Retry → Circuit Breaker → Bulkhead → pricing call, so each retry attempt passes through the breaker and bulkhead.
+     * These protections apply when getPrice is called through the Spring-managed proxy, as it is from PriceController.
+     * @param cusip the CUSIP of the security
+     * @return the price of the security
+     */
     @Retry(name = "pricing", fallbackMethod = "cachedPrice")
     @CircuitBreaker(name = "pricing")
     @Bulkhead(name = "pricing")
@@ -36,6 +50,12 @@ public class PricingService {
         return price;
     }
 
+    /**
+     * Returns the last known price for the given CUSIP if the pricing service is unavailable.
+     * @param cusip the CUSIP of the security
+     * @param t the exception that caused the fallback
+     * @return the last known price of the security
+     */
     private Price cachedPrice(String cusip, Throwable t) {
         if (t instanceof HttpClientErrorException clientError) {
             // 4xx means the request is wrong (e.g. unknown CUSIP), not that pricing is down - don't mask it with stale data
