@@ -243,12 +243,12 @@ deterministic circuit-breaker test: Kafka's own retries and timeouts run before
 an attempt completes, and not every failure is classified as retriable.
 Use `OrderProducerTest` for repeatable assertions.
 
-### Test pricing resilience with PowerShell
+### Test pricing resilience with Python
 
 The app is an HTTP **client** of a separate pricing service; Compose does not
-start that service. The repository includes a local Python mock and a PowerShell
-script that runs the scenarios below using `curl.exe`. They require Python
-3.9+, PowerShell, curl, Java, Maven, and Docker for Kafka.
+start that service. The repository includes a local Python mock and a Python
+script that runs the scenarios below. They require Python 3.9+, Java, Maven,
+and Docker for Kafka.
 
 1. From the project root, start the mock in a dedicated terminal:
 
@@ -270,12 +270,10 @@ script that runs the scenarios below using `curl.exe`. They require Python
 3. In a third terminal, run the automated resilience scenarios:
 
    ```powershell
-   .\scripts\test-pricing-api.ps1
+   python .\scripts\test-pricing-api.py
    ```
 
-   If PowerShell blocks local scripts, run
-   `powershell -ExecutionPolicy Bypass -File .\scripts\test-pricing-api.ps1`.
-   The PowerShell script checks successful calls, retries, 4xx handling, cached and
+   The Python script checks successful calls, retries, 4xx handling, cached and
    uncached failures, an open breaker, and three recovery calls. It reports
    `PASS` per scenario and fails on unexpected responses. It waits 31 seconds
    for the default breaker open period and expects the default retry and breaker
@@ -283,9 +281,12 @@ script that runs the scenarios below using `curl.exe`. They require Python
 
    For custom ports, use `python .\scripts\pricing-mock.py --port 8082`,
    set `PRICING_BASE_URL=http://localhost:8082` before starting the app, and
-   run `.\scripts\test-pricing-api.ps1 -MockUrl http://localhost:8082`.
-   `-AppUrl` changes the app URL and `-OpenWaitSeconds` changes the recovery
+   run `python .\scripts\test-pricing-api.py --mock-url http://localhost:8082`.
+   `--app-url` changes the app URL and `--open-wait-seconds` changes the recovery
    wait if the breaker configuration was changed.
+
+   In IntelliJ, create a Python run configuration for
+   `scripts\test-pricing-api.py` and enter any options in **Parameters**.
 
 To explore manually instead, use the commands below. The mock logs upstream
 requests in its terminal; `GET /__stats` returns the mode and request count.
