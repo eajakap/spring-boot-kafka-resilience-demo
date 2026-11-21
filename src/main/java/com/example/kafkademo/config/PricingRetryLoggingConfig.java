@@ -1,5 +1,6 @@
 package com.example.kafkademo.config;
 
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.retry.RetryRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,5 +18,14 @@ public class PricingRetryLoggingConfig {
         return () -> retryRegistry.retry("pricing").getEventPublisher()
                 .onRetry(event -> log.warn("Pricing retry attempt {} after {}",
                         event.getNumberOfRetryAttempts(), event.getLastThrowable().toString()));
+    }
+
+    @Bean
+    public InitializingBean pricingCircuitBreakerLogger(CircuitBreakerRegistry registry) {
+        return () -> registry.circuitBreaker("pricing").getEventPublisher()
+                .onStateTransition(event ->
+                        log.info("Pricing circuit breaker: {}", event.getStateTransition()))
+                .onCallNotPermitted(event ->
+                        log.warn("Pricing call rejected by circuit breaker"));
     }
 }

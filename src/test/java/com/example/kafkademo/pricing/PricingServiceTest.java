@@ -114,12 +114,24 @@ class PricingServiceTest {
     }
 
     @Test
-    void openCircuitSkipsCallAndServesCache() {
+    void openCircuitSkipsCallAndServesCache(CapturedOutput output) {
         Price earlier = price("OPEN00001", "42.00");
         priceCache.put("OPEN00001", earlier);
         circuitBreaker.transitionToOpenState();
 
         assertThat(pricingService.getPrice("OPEN00001")).isEqualTo(earlier);
         verify(pricingClient, never()).get("OPEN00001");
+        assertThat(output).contains("Pricing circuit breaker: State transition from CLOSED to OPEN",
+                "Pricing call rejected by circuit breaker");
+    }
+
+    @Test
+    void logsHalfOpenAndClosedTransitions(CapturedOutput output) {
+        circuitBreaker.transitionToOpenState();
+        circuitBreaker.transitionToHalfOpenState();
+        circuitBreaker.transitionToClosedState();
+
+        assertThat(output).contains("Pricing circuit breaker: State transition from OPEN to HALF_OPEN",
+                "Pricing circuit breaker: State transition from HALF_OPEN to CLOSED");
     }
 }

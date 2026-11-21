@@ -339,8 +339,9 @@ Setting a mode resets that count. Use `curl.exe` in PowerShell to avoid the
    because it has no cached price. Initially, the mock logs up to three
    attempts per request; if the breaker opens during retries, fewer may reach
    the mock. Repeat requests while the mock is down to exceed the breaker's
-   minimum of 10 measured calls. Once it opens, further requests return from
-   fallback without a corresponding mock request.
+   minimum of 10 measured calls. The application logs the circuit breaker
+   transition to `OPEN` and logs rejected calls. Once it opens, further
+   requests return from fallback without a corresponding mock request.
 
 5. **Recovery:** Switch the mock back to success, wait at least 30 seconds from
    when the breaker opened, and make three requests:
@@ -353,9 +354,8 @@ Setting a mode resets that count. Use `curl.exe` in PowerShell to avoid the
 
    The next call can transition the breaker to half-open; successful probes
    reach the mock and allow it to close. Requests made before the wait expires
-   still use fallback. Breaker state is not exposed as a dedicated actuator
-   endpoint in the current configuration, so use mock logs and application
-   warnings as observations; use the unit tests for deterministic assertions.
+   still use fallback. The application logs transitions to `HALF_OPEN` and
+   `CLOSED`; use the unit tests for deterministic assertions.
    Restarting the app resets the breaker **and** clears the in-memory cache.
 
 Stop the mock with `Ctrl+C`. If the app runs in Docker instead, its
