@@ -2,6 +2,9 @@ package com.example.kafkademo.pricing;
 
 import com.example.kafkademo.config.PricingRetryLoggingConfig;
 import com.example.kafkademo.model.Price;
+import io.github.resilience4j.bulkhead.Bulkhead;
+import io.github.resilience4j.bulkhead.BulkheadFullException;
+import io.github.resilience4j.bulkhead.BulkheadRegistry;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -54,6 +57,9 @@ class PricingServiceTest {
 
     @Autowired
     private CircuitBreakerRegistry circuitBreakerRegistry;
+
+    @Autowired
+    private BulkheadRegistry bulkheadRegistry;
 
     private CircuitBreaker circuitBreaker;
 
@@ -133,5 +139,27 @@ class PricingServiceTest {
 
         assertThat(output).contains("Pricing circuit breaker: State transition from OPEN to HALF_OPEN",
                 "Pricing circuit breaker: State transition from HALF_OPEN to CLOSED");
+    }
+
+    @Test
+    void logsBulkheadRejectionWhenAllPermitsAreInUse(CapturedOutput output) {
+        Bulkhead bulkhead = bulkheadRegistry.bulkhead("pricing");
+        int acquired = 0;
+        try {
+            for (int i = 0; i < bulkhead.getBulkheadConfig().getMaxConcurrentCalls(); i++) {
+                assertThat(bulkhead.tryAcquirePermission()).isTrue();
+                acquired++;
+            }
+
+            assertThatThrownBy(() -> pricingService.getPrice("BULKHEAD1"))
+                    .isInstanceOf(PriceUnavailableException.class)
+                    .hasCauseInstanceOf(BulkheadFullException.class);
+            verify(pricingClient, never()).get("BULKHEAD1");
+            assertThat(output).contains("Pricing call rejected by bulkhead: concurrency limit reached");
+        } finally {
+            for (int i = 0; i < acquired; i++) {
+                bulkhead.releasePermission();
+            }
+        }
     }
 }

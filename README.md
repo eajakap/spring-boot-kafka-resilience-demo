@@ -105,7 +105,8 @@ with exponential delays of 200 ms then 400 ms. The breaker evaluates a
 20-call window after at least 10 calls, opens at 50% failed or slow calls
 (a slow call exceeds 3 seconds), waits 30 seconds, and permits three half-open
 probes. HTTP 4xx responses are ignored by the breaker and are not retried.
-The bulkhead permits 20 concurrent calls and rejects excess calls immediately.
+The bulkhead permits 20 concurrent calls and rejects excess calls immediately,
+logging `Pricing call rejected by bulkhead: concurrency limit reached`.
 Pricing uses a 1-second connection timeout and a 2-second read timeout.
 
 After retries or a rejected call, the fallback returns the last successfully
@@ -224,8 +225,8 @@ transitioned half-open breaker. It uses a short retry delay and a smaller
 breaker window than production. `PricingServiceTest` exercises the real AOP
 aspects with a mocked pricing client: retries and cache population, exhausted
 retries and cached fallback, missing-cache failure, 4xx handling, and an
-explicitly opened breaker. It does not currently test bulkhead saturation,
-slow-call thresholds, or automatic half-open transitions.
+explicitly opened breaker, and bulkhead rejection when all permits are in use.
+It does not currently test slow-call thresholds or automatic half-open transitions.
 
 `KafkaDemoIntegrationTest` uses Testcontainers to test the REST-to-consumer
 round trip and request validation. `OrderFlowTest` uses Embedded Kafka to
@@ -287,6 +288,23 @@ and Docker for Kafka.
 
    In IntelliJ, create a Python run configuration for
    `scripts\test-pricing-api.py` and enter any options in **Parameters**.
+
+   To demonstrate bulkhead saturation separately, restart the application
+   and the mock (so it includes the `slow` mode), stop other test traffic,
+   then run:
+
+   ```powershell
+   python .\scripts\test-pricing-api.py --bulkhead
+   ```
+
+   The script sends 32 concurrent requests with unique CUSIPs. The mock holds
+   upstream calls for 1.5 seconds, below the default 2-second read timeout.
+   With the default limit of 20, the script expects 20 successful responses,
+   12 HTTP 503 responses, and a peak of 20 concurrent upstream calls.
+   Watch the application console for `Pricing call rejected by bulkhead`.
+   It resets the mock to `ok` afterward; the breaker may open during the test,
+   so restart the application before subsequent resilience scenarios. This
+   scenario expects the default bulkhead and timeout settings.
 
 To explore manually instead, use the commands below. The mock logs upstream
 requests in its terminal; `GET /__stats` returns the mode and request count.

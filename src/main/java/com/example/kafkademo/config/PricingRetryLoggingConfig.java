@@ -1,5 +1,6 @@
 package com.example.kafkademo.config;
 
+import io.github.resilience4j.bulkhead.BulkheadRegistry;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.retry.RetryRegistry;
 import org.slf4j.Logger;
@@ -27,5 +28,12 @@ public class PricingRetryLoggingConfig {
                         log.info("Pricing circuit breaker: {}", event.getStateTransition()))
                 .onCallNotPermitted(event ->
                         log.warn("Pricing call rejected by circuit breaker"));
+    }
+
+    @Bean
+    public InitializingBean pricingBulkheadLogger(BulkheadRegistry registry) {
+        return () -> registry.bulkhead("pricing").getEventPublisher()
+                .onCallRejected(event ->
+                        log.warn("Pricing call rejected by bulkhead: concurrency limit reached"));
     }
 }

@@ -6,8 +6,10 @@ import json
 import sys
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from http.client import HTTPException
+from threading import Barrier
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
@@ -124,15 +126,67 @@ def run_scenarios(app_url, mock_url, open_wait_seconds):
     print("PASS: three half-open recovery calls reached the mock", flush=True)
 
 
+def run_bulkhead_scenario(app_url, mock_url):
+    concurrency = 32
+    expected_limit = 20
+    barrier = Barrier(concurrency)
+    suffix = uuid.uuid4().hex[:8]
+
+    def request_price(index):
+        barrier.wait(timeout=10)
+        cusip = f"BULK{suffix}{index}"
+        return cusip, get_response(f"{app_url}/api/prices/{cusip}")
+
+    print("Sending 32 concurrent price requests; watch the application log for bulkhead rejections.",
+          flush=True)
+    set_mode(mock_url, "slow")
+    try:
+        with ThreadPoolExecutor(max_workers=concurrency) as executor:
+            responses = list(executor.map(request_price, range(concurrency)))
+        status, body = get_response(f"{mock_url}/__stats")
+        if status != 200:
+            raise RuntimeError(f"Could not read mock statistics: HTTP {status} {body}")
+        try:
+            max_active = json.loads(body)["max_active"]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise RuntimeError(f"Invalid mock statistics: {body}") from exc
+
+        successful = rejected = 0
+        for cusip, response in responses:
+            if response[0] == 200:
+                assert_price(response, cusip)
+                successful += 1
+            elif response[0] == 503:
+                rejected += 1
+            else:
+                raise RuntimeError(f"Unexpected response for {cusip}: HTTP {response[0]} {response[1]}")
+        if max_active != expected_limit or rejected == 0 or successful != expected_limit:
+            raise RuntimeError(
+                f"Expected {expected_limit} overlapping upstream calls and 12 rejected requests; "
+                f"observed max_active={max_active}, HTTP 200={successful}, HTTP 503={rejected}. "
+                "Restart the application and mock, ensure no other traffic, and check the bulkhead settings."
+            )
+        print(f"PASS: {successful} succeeded and {rejected} returned HTTP 503; "
+              f"mock peak concurrency was {max_active}. Check the application log for bulkhead rejection.",
+              flush=True)
+    finally:
+        set_mode(mock_url, "ok")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app-url", default="http://localhost:8080")
     parser.add_argument("--mock-url", default="http://localhost:8081")
     parser.add_argument("--open-wait-seconds", type=positive_integer, default=31)
+    parser.add_argument("--bulkhead", action="store_true",
+                        help="run the concurrent bulkhead scenario instead of the retry/breaker scenarios")
     args = parser.parse_args()
     try:
-        run_scenarios(args.app_url.rstrip("/"), args.mock_url.rstrip("/"),
-                      args.open_wait_seconds)
+        if args.bulkhead:
+            run_bulkhead_scenario(args.app_url.rstrip("/"), args.mock_url.rstrip("/"))
+        else:
+            run_scenarios(args.app_url.rstrip("/"), args.mock_url.rstrip("/"),
+                          args.open_wait_seconds)
     except (RuntimeError, UnicodeDecodeError) as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1
