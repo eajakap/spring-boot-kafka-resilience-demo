@@ -17,8 +17,9 @@ The full suite includes `KafkaDemoIntegrationTest`, which needs a running Docker
 daemon for Testcontainers. `OrderFlowTest` uses embedded Kafka; the producer
 and pricing resilience tests use mocked dependencies and do not need Docker.
 
-For manual API tests, start Kafka with `docker compose up -d kafka`, run the
-application with `mvn spring-boot:run`, and start the external pricing mock
+For manual API tests, start Kafka with `docker compose -f docker\docker-compose.yml up -d kafka`,
+run the application with the `docker` profile and `KAFKA_BOOTSTRAP_SERVERS=localhost:9092`,
+and start the external pricing mock
 with `python scripts/pricing-mock.py` on the host. Run
 `python scripts/test-pricing-api.py` against a freshly restarted application;
 it changes the mock's mode, exercises resilience, and waits 31 seconds for
@@ -49,7 +50,7 @@ GET /api/prices/{cusip}
 `OrderEvent` is both the validated REST request and Kafka JSON payload.
 `OrderController` creates the published event with an ID and server timestamp;
 the consumer and DLT listener operate after broker acknowledgement. Topic and
-consumer configuration in `application.yml`, `KafkaTopicConfig`, and
+consumer configuration in `application-docker.yml`, `KafkaTopicConfig`, and
 `KafkaErrorHandlingConfig` must remain compatible with that shared event and
 the DLT listener. `GET /api/orders/consumed` exposes only the current
 application instance's successfully processed events.

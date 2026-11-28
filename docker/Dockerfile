@@ -13,4 +13,5 @@ RUN useradd --system --uid 1001 spring
 USER spring
 COPY --from=build /workspace/target/kafka-demo-*.jar app.jar
 EXPOSE 8080
+ENV SPRING_PROFILES_ACTIVE=docker
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]

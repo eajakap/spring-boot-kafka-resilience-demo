@@ -40,7 +40,7 @@ src/test/java/.../KafkaDemoIntegrationTest.java   # Testcontainers Kafka
 src/test/java/.../OrderFlowTest.java              # Embedded Kafka
 src/test/java/.../producer/OrderProducerTest.java # producer resilience
 src/test/java/.../pricing/PricingServiceTest.java # pricing resilience
-Dockerfile · docker-compose.yml
+docker/Dockerfile · docker/docker-compose.yml · k8s/ (reserved for manifests)
 ```
 
 ## Design and resilience
@@ -119,9 +119,26 @@ implementing `GET /prices/{cusip}`.
 
 ## Run
 
-### Option A — everything in Docker
+The default `application.yml` disables Kafka: no order producer, listeners,
+or topics are created, and valid requests to `POST /api/orders` and
+`GET /api/orders/consumed` return HTTP 503. Pricing remains available and
+still requires the external pricing service. To run this mode locally:
+
 ```bash
-docker compose up --build -d
+mvn spring-boot:run
+```
+
+The `docker` profile in `application-docker.yml` enables Kafka and defaults
+to `kafka:29092`, the broker address inside the Compose network. The Docker
+image and Compose app service activate this profile.
+
+All Compose commands below run from the project root and use
+`docker\docker-compose.yml`. The `k8s` directory is reserved for Kubernetes
+manifests; none are provided yet.
+
+### Option A — everything in Docker
+```powershell
+docker compose -f docker\docker-compose.yml up --build -d
 ```
 | Service  | URL                   |
 |----------|-----------------------|
@@ -130,18 +147,24 @@ docker compose up --build -d
 | Kafka    | localhost:9092        |
 
 ### Option B — Kafka in Docker, app from IDE / Maven
-```bash
-docker compose up -d kafka kafka-ui
-mvn spring-boot:run
+```powershell
+docker compose -f docker\docker-compose.yml up -d kafka kafka-ui
+$env:KAFKA_BOOTSTRAP_SERVERS = 'localhost:9092'
+mvn spring-boot:run -Dspring-boot.run.profiles=docker
 ```
+In the IDE, select the `docker` Spring profile and set the same environment variable.
+The host must use `localhost:9092`; `kafka:29092` resolves inside the Compose
+network. The `KAFKA_BOOTSTRAP_SERVERS` variable can override the address.
 
 ### Debug the app running in Docker from IntelliJ
-If the full Compose stack is already running, stop it first with `docker compose down` so its app container does not compete with the debug instance. Then start Kafka and Kafka UI and run the app container with the JVM debug agent enabled:
-```bash
-docker compose up -d kafka kafka-ui
-docker compose stop app
-docker compose rm -f app
-docker compose run --build --rm -p 8080:8080 -p 5005:5005 \
+If the full Compose stack is already running, stop its app container before
+starting the debug instance. Then start Kafka and Kafka UI and run the app
+container with the JVM debug agent enabled:
+```powershell
+docker compose -f docker\docker-compose.yml up -d kafka kafka-ui
+docker compose -f docker\docker-compose.yml stop app
+docker compose -f docker\docker-compose.yml rm -f app
+docker compose -f docker\docker-compose.yml run --build --rm -p 8080:8080 -p 127.0.0.1:5005:5005 `
   -e "JAVA_TOOL_OPTIONS=-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005" app
 ```
 The app listens for a debugger on host port `5005`; its normal HTTP port remains `8080`. The command stays attached to the app container and shows its logs. Keep it running while debugging. `suspend=n` lets the app start before IntelliJ attaches; use `suspend=y` instead if you want startup paused until the debugger connects.
@@ -178,7 +201,7 @@ curl -s localhost:8080/api/orders/consumed
 curl -s -X POST localhost:8080/api/orders -H 'Content-Type: application/json' \
   -d '{"customerId":"c-1","product":"Bulk","quantity":5000,"price":1}'
 
-docker compose logs -f app
+docker compose -f 'docker\docker-compose.yml' logs -f app
 ```
 
 ### Exercise order and pricing APIs over time
@@ -248,8 +271,8 @@ Use `OrderProducerTest` for repeatable assertions.
 
 The app is an HTTP **client** of a separate pricing service; Compose does not
 start that service. The repository includes a local Python mock and a Python
-script that runs the scenarios below. They require Python 3.9+, Java, Maven,
-and Docker for Kafka.
+script that runs the scenarios below. They require Python 3.9+, Java, and
+Maven. Kafka is not required for these pricing-only scenarios.
 
 1. From the project root, start the mock in a dedicated terminal:
 
@@ -257,10 +280,10 @@ and Docker for Kafka.
    python .\scripts\pricing-mock.py
    ```
 
-2. In a second terminal, start Kafka and run the app **on the host**:
+2. In a second terminal, run the app **on the host** with the default
+   Kafka-disabled configuration:
 
    ```powershell
-   docker compose up -d kafka
    mvn spring-boot:run
    ```
 
@@ -402,6 +425,6 @@ environment and stop it afterward.
 > Docker Desktop and see resolution issues, 1.19.x also works.
 
 ## Teardown
-```bash
-docker compose down -v
+```powershell
+docker compose -f docker\docker-compose.yml down -v
 ```

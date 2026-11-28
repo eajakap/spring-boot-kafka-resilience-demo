@@ -1,3 +1,4 @@
+name: kafka-demo
 services:
   kafka:
     image: apache/kafka:3.7.0          # KRaft mode, no ZooKeeper
@@ -36,12 +37,14 @@ services:
         condition: service_healthy
 
   app:
-    build: .
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
     container_name: kafka-demo-app
     ports:
       - "8080:8080"
     environment:
-      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SPRING_PROFILES_ACTIVE: docker
     depends_on:
       kafka:
         condition: service_healthy

@@ -4,28 +4,10 @@ server:
 spring:
   application:
     name: kafka-demo
-  kafka:
-    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
-    producer:
-      key-serializer: org.apache.kafka.common.serialization.StringSerializer
-      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
-      acks: all
-      properties:
-        enable.idempotence: true
-        spring.json.add.type.headers: false
-    consumer:
-      group-id: order-consumer-group
-      auto-offset-reset: earliest
-      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-      # ErrorHandlingDeserializer stops a poison-pill message from looping forever
-      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
-      properties:
-        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JsonDeserializer
-        spring.json.value.default.type: com.example.kafkademo.model.OrderEvent
-        spring.json.trusted.packages: com.example.kafkademo.model
 
 app:
   kafka:
+    enabled: false
     topic: orders
   resilience:
     producer:

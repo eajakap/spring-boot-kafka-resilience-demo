@@ -2,6 +2,7 @@ package com.example.kafkademo.config;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
@@ -12,6 +13,7 @@ import org.springframework.util.backoff.FixedBackOff;
  * Spring Boot wires a single CommonErrorHandler bean into the listener container factory.
  */
 @Configuration
+@ConditionalOnProperty(name = "app.kafka.enabled", havingValue = "true")
 public class KafkaErrorHandlingConfig {
 
     @Bean
