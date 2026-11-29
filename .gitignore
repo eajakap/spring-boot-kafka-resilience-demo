@@ -4,6 +4,7 @@ target/
 # IDE settings
 .idea/
 *.iml
+*.impl
 .vscode/
 
 # Local environment and logs
