@@ -2,7 +2,7 @@ name: kafka-demo
 services:
   kafka:
     image: apache/kafka:3.7.0          # KRaft mode, no ZooKeeper
-    container_name: kafka
+    container_name: kafka-demo
     ports:
       - "9092:9092"                    # for the app running on your host (mvn spring-boot:run)
     environment:
